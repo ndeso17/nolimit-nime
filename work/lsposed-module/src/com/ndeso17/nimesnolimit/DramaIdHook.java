@@ -2,8 +2,10 @@ package com.ndeso17.nimesnolimit;
 
 import android.app.Activity;
 import android.content.Context;
+import android.os.Bundle;
 import android.view.View;
 
+import java.lang.reflect.Field;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -34,6 +36,13 @@ public final class DramaIdHook {
 
     private static final String TAG = "NimeNoLimit";
     private static final String PKG = "com.stream.newdrakorid";
+
+    /**
+     * Set while ActivityStreamPlayer's HD button handler runs, so the
+     * isLoggedIn() override only applies to that one call site and never to
+     * account/description requests that expect a real session.
+     */
+    private static final ThreadLocal<Boolean> HD_TAP = new ThreadLocal<>();
 
     /** EncryptedPrefs boolean keys forced at read time. */
     private static final Map<String, Boolean> BOOL_OVERRIDES = new HashMap<>();
@@ -93,6 +102,8 @@ public final class DramaIdHook {
         hookSecurity(cl);
         hookTamperRuntime(cl);
         hookIntegrity(cl);
+        hookHdWithoutLogin(cl);
+        hookNotificationPrompts(cl);
     }
 
     // ------------------------------------------------------------------
@@ -300,6 +311,142 @@ public final class DramaIdHook {
         hookVoid(guard, "setFrontActivity", Activity.class);
         hookResult(guard, "refusedToken", Boolean.FALSE, "retrofit2.Response");
         log("neutralised IntegrityGuard");
+    }
+
+    // ------------------------------------------------------------------
+    // HD quality without an account
+    // ------------------------------------------------------------------
+
+    private void hookHdWithoutLogin(ClassLoader cl) {
+        Class<?> player = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.activities.ActivityStreamPlayer", cl);
+        if (player != null) {
+            try {
+                XposedHelpers.findAndHookMethod(player, "lambda$onCreate$1", View.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                Object hd = XposedHelpers.getObjectField(
+                                        param.thisObject, "str_url_hd");
+                                if (!(hd instanceof String) || ((String) hd).trim().isEmpty()) {
+                                    // No HD source for this episode: stay on SD
+                                    // instead of letting Uri.parse(null) crash.
+                                    param.setResult(null);
+                                    return;
+                                }
+                                HD_TAP.set(Boolean.TRUE);
+                            }
+
+                            @Override
+                            protected void afterHookedMethod(MethodHookParam param) {
+                                HD_TAP.remove();
+                            }
+                        });
+                log("hooked ActivityStreamPlayer HD button");
+            } catch (Throwable t) {
+                log("HD button hook failed: " + t);
+            }
+            hookHdFlagUnlock(player, true);
+        }
+
+        Class<?> detail = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.activities.ActivityDetailNew", cl);
+        if (detail != null) {
+            // Keeps the HD download option and the extra handed to the player
+            // consistent with the (possibly guest) HD URL we unlocked.
+            hookHdFlagUnlock(detail, false);
+        }
+
+        Class<?> userSession = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.utils.UserSession", cl);
+        if (userSession == null) {
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(userSession, "isLoggedIn", Context.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            if (Boolean.TRUE.equals(HD_TAP.get())
+                                    && !Boolean.TRUE.equals(param.getResult())) {
+                                param.setResult(Boolean.TRUE);
+                            }
+                        }
+                    });
+            log("HD login gate bypassed for the player only");
+        } catch (Throwable t) {
+            log("isLoggedIn hook failed: " + t);
+        }
+    }
+
+    /**
+     * Server-driven "HD available" flag also hides the quality switch for
+     * guests. When a decrypted HD URL is present we flip the flag back on and,
+     * for the player, re-show the quality pill so HD is reachable.
+     */
+    private void hookHdFlagUnlock(Class<?> cls, final boolean showQualityButton) {
+        try {
+            XposedHelpers.findAndHookMethod(cls, "onCreate", Bundle.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            try {
+                                Object hd = XposedHelpers.getObjectField(
+                                        param.thisObject, "str_url_hd");
+                                if (!(hd instanceof String)
+                                        || ((String) hd).trim().isEmpty()) {
+                                    return;
+                                }
+                                Field flag = XposedHelpers.findField(
+                                        param.thisObject.getClass(), "is_hd_available");
+                                if (flag.getType() == boolean.class) {
+                                    flag.setBoolean(param.thisObject, true);
+                                } else {
+                                    flag.set(param.thisObject, Boolean.TRUE);
+                                }
+                                if (!showQualityButton) {
+                                    return;
+                                }
+                                Activity activity = (Activity) param.thisObject;
+                                int id = activity.getResources()
+                                        .getIdentifier("load_sd", "id", PKG);
+                                View pill = id == 0 ? null : activity.findViewById(id);
+                                if (pill != null) {
+                                    pill.setVisibility(View.VISIBLE);
+                                    pill.setEnabled(true);
+                                    pill.setAlpha(1.0f);
+                                }
+                            } catch (Throwable t) {
+                                log("HD flag unlock failed: " + t);
+                            }
+                        }
+                    });
+            log("HD flag unlock installed on " + cls.getSimpleName());
+        } catch (Throwable t) {
+            log("HD flag hook failed for " + cls.getName() + ": " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Notification prompts
+    // ------------------------------------------------------------------
+
+    private void hookNotificationPrompts(ClassLoader cl) {
+        Class<?> main = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.activities.MainActivity", cl);
+        if (main != null) {
+            hookVoid(main, "askNotificationPermission");
+            log("disabled MainActivity notification permission dialog");
+        }
+
+        Class<?> notif = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.utils.NotifPrompt", cl);
+        if (notif != null) {
+            hookFalse(notif, "shouldShow", Context.class);
+            hookVoid(notif, "enable", Activity.class, "defpackage.qa");
+            hookVoid(notif, "onResult", Activity.class, boolean.class);
+            log("disabled NotifPrompt card/permission request");
+        }
     }
 
     // ------------------------------------------------------------------

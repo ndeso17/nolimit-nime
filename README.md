@@ -34,9 +34,17 @@ mengaktifkan mode *ads-free* bawaan aplikasi dan melewati blok anti-tamper:
 | `Security#getTamperCode`/`blockIfTampered`/`isDeviceRooted`/`isHooked`/`verifyInstallerId` | Melewati blok root, hook/Xposed, debug, sideload, dan versi termodifikasi |
 | `TamperState`, `NativeGuard`, `FridaDetector`, `ProxyTools` | Menetralkan scanner runtime (tetap menjaga `videoAuth` agar playback jalan) |
 | `IntegrityGuard` | Mematikan Play Integrity gate |
+| `UserSession#isLoggedIn` (hanya saat tap tombol HD di `ActivityStreamPlayer`) | Menonton **HD tanpa login** (gerbang login HD murni di sisi klien) |
+| `ActivityStreamPlayer`/`ActivityDetailNew#onCreate` (after) | Bila `str_url_hd` berisi URL HD, memaksa `is_hd_available=true` dan menampilkan kembali tombol kualitas yang disembunyikan untuk tamu |
+| `ActivityStreamPlayer#lambda$onCreate$1` | Tetap di SD bila episode tidak punya URL HD (mencegah crash) |
+| `MainActivity#askNotificationPermission`, `NotifPrompt#shouldShow/enable/onResult` | Menghapus dialog izin notifikasi dan kartu "Nyalakan notifikasi" |
 
 > Drama ID tidak menyediakan "VIP" di sisi klien. Status admin/poin yang
 > diberikan server tetap tidak bisa dipalsukan dari sisi aplikasi.
+>
+> Buka HD tanpa login bekerja karena keputusan HD/SD di aplikasi diambil di
+> klien. Bila server sama sekali tidak mengirim `channel_url_hd` untuk tamu,
+> tidak ada URL HD yang bisa diputar dan pemutar tetap aman di SD.
 >
 > Diuji pada Drama ID **2026.11.2** (`com.stream.newdrakorid`, versionCode 12).
 > Versi lama (2026.10.1) memakai struktur kelas/obfuscation berbeda, sehingga
