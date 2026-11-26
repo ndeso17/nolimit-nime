@@ -35,6 +35,8 @@ mengaktifkan mode *ads-free* bawaan aplikasi dan melewati blok anti-tamper:
 | `TamperState`, `NativeGuard`, `FridaDetector`, `ProxyTools` | Menetralkan scanner runtime (tetap menjaga `videoAuth` agar playback jalan) |
 | `IntegrityGuard` | Mematikan Play Integrity gate |
 | `UserSession#isLoggedIn` (hanya saat tap tombol HD di `ActivityStreamPlayer`) | Menonton **HD tanpa login** (gerbang login HD murni di sisi klien) |
+| `ActivityStreamPlayer#initVideo` (after) | Kualitas default langsung **HD** bila URL HD tersedia; jika tidak, muncul toast "Stream HD tidak ditemukan, memutar SD" |
+| `defpackage.pc#onPlayerError` | HD yang gagal diputar otomatis jatuh ke SD + toast, bukan dialog error (link kedaluwarsa tetap memakai refresh bawaan app) |
 | `ActivityStreamPlayer`/`ActivityDetailNew#onCreate` (after) | Bila `str_url_hd` berisi URL HD, memaksa `is_hd_available=true` dan menampilkan kembali tombol kualitas yang disembunyikan untuk tamu |
 | `ActivityStreamPlayer#lambda$onCreate$1` | Tetap di SD bila episode tidak punya URL HD (mencegah crash) |
 | `MainActivity#askNotificationPermission`, `NotifPrompt#shouldShow/enable/onResult` | Menghapus dialog izin notifikasi dan kartu "Nyalakan notifikasi" |

@@ -4,6 +4,7 @@ import android.app.Activity;
 import android.content.Context;
 import android.os.Bundle;
 import android.view.View;
+import android.widget.Toast;
 
 import java.lang.reflect.Field;
 import java.util.HashMap;
@@ -103,6 +104,7 @@ public final class DramaIdHook {
         hookTamperRuntime(cl);
         hookIntegrity(cl);
         hookHdWithoutLogin(cl);
+        hookDefaultHd(cl);
         hookNotificationPrompts(cl);
     }
 
@@ -404,7 +406,9 @@ public final class DramaIdHook {
                                 } else {
                                     flag.set(param.thisObject, Boolean.TRUE);
                                 }
-                                if (!showQualityButton) {
+                                if (!showQualityButton
+                                        || !XposedHelpers.getBooleanField(
+                                                param.thisObject, "position_in_sd")) {
                                     return;
                                 }
                                 Activity activity = (Activity) param.thisObject;
@@ -424,6 +428,123 @@ public final class DramaIdHook {
             log("HD flag unlock installed on " + cls.getSimpleName());
         } catch (Throwable t) {
             log("HD flag hook failed for " + cls.getName() + ": " + t);
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Default stream quality (HD) + fallback toast
+    // ------------------------------------------------------------------
+
+    private void hookDefaultHd(ClassLoader cl) {
+        Class<?> player = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.activities.ActivityStreamPlayer", cl);
+        if (player == null) {
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(player, "initVideo", new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        Object self = param.thisObject;
+                        if (XposedHelpers.getBooleanField(self, "isLocal")) {
+                            return;
+                        }
+                        String sd = stringField(self, "str_url");
+                        String hd = stringField(self, "str_url_hd");
+                        if (hd.isEmpty() || hd.equals(sd)) {
+                            toast(self, "Stream HD tidak ditemukan, memutar SD");
+                            return;
+                        }
+                        if (!XposedHelpers.getBooleanField(self, "position_in_sd")) {
+                            return;
+                        }
+                        // Run the app's own HD path once, right after the SD
+                        // player is created, so the first frame is already HD.
+                        HD_TAP.set(Boolean.TRUE);
+                        try {
+                            XposedHelpers.callMethod(self, "lambda$onCreate$1",
+                                    new Object[]{new View((Context) self)});
+                        } finally {
+                            HD_TAP.remove();
+                        }
+                        log("started playback in HD by default");
+                    } catch (Throwable t) {
+                        log("default HD switch failed: " + t);
+                    }
+                }
+            });
+            log("hooked ActivityStreamPlayer#initVideo for default HD");
+        } catch (Throwable t) {
+            log("initVideo hook failed: " + t);
+        }
+        hookHdErrorFallback(cl);
+    }
+
+    /**
+     * When the HD source is present but unplayable (dead/expired CDN URL),
+     * resume on SD with a toast instead of dumping the user into the error
+     * dialog. Expired-link errors are left to the app's own refresh flow.
+     */
+    private void hookHdErrorFallback(ClassLoader cl) {
+        Class<?> listener = XposedHelpers.findClassIfExists("defpackage.pc", cl);
+        if (listener == null) {
+            return;
+        }
+        try {
+            XposedHelpers.findAndHookMethod(listener, "onPlayerError", "defpackage.iw2",
+                    new XC_MethodHook() {
+                        @Override
+                        protected void beforeHookedMethod(MethodHookParam param) {
+                            try {
+                                Object activity = XposedHelpers.getObjectField(
+                                        param.thisObject, "c");
+                                if (activity == null
+                                        || XposedHelpers.getBooleanField(activity, "isLocal")
+                                        || XposedHelpers.getBooleanField(
+                                                activity, "position_in_sd")) {
+                                    return;
+                                }
+                                boolean expired = false;
+                                try {
+                                    expired = Boolean.TRUE.equals(
+                                            XposedHelpers.callStaticMethod(
+                                                    activity.getClass(), "isExpiredLink",
+                                                    param.args[0]));
+                                } catch (Throwable ignored) {
+                                    // If the helper is missing, prefer the SD
+                                    // fallback over the error dialog.
+                                }
+                                if (expired && !XposedHelpers.getBooleanField(
+                                        activity, "linkRefreshed")) {
+                                    return;
+                                }
+                                log("HD playback failed, falling back to SD");
+                                toast(activity, "Stream HD gagal diputar, beralih ke SD");
+                                XposedHelpers.callMethod(activity, "lambda$onCreate$0",
+                                        new Object[]{new View((Context) activity)});
+                                param.setResult(null);
+                            } catch (Throwable t) {
+                                log("HD fallback failed: " + t);
+                            }
+                        }
+                    });
+            log("hooked pc#onPlayerError for HD to SD fallback");
+        } catch (Throwable t) {
+            log("HD error fallback hook failed: " + t);
+        }
+    }
+
+    private static String stringField(Object obj, String name) {
+        Object value = XposedHelpers.getObjectField(obj, name);
+        return value instanceof String ? ((String) value).trim() : "";
+    }
+
+    private static void toast(Object activity, String message) {
+        try {
+            Toast.makeText((Context) activity, message, Toast.LENGTH_SHORT).show();
+        } catch (Throwable t) {
+            log("toast failed: " + t);
         }
     }
 
