@@ -11,6 +11,9 @@ public class XposedHelpers {
     public static Object getObjectField(Object obj, String fieldName) { return null; }
     public static void setObjectField(Object obj, String fieldName, Object value) {}
     public static Object getStaticObjectField(Class<?> clazz, String fieldName) { return null; }
+    public static boolean getStaticBooleanField(Class<?> clazz, String fieldName) { return false; }
+    public static void setBooleanField(Object obj, String fieldName, boolean value) {}
+    public static void setStaticBooleanField(Class<?> clazz, String fieldName, boolean value) {}
     public static Object callMethod(Object obj, String methodName, Object... args) { return null; }
     public static Object callStaticMethod(Class<?> clazz, String methodName, Object... args) { return null; }
     public static Field findField(Class<?> clazz, String fieldName) { return null; }

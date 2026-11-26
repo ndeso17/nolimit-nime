@@ -1,9 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.ndeso17.nimesnolimit">
+    package="com.ndeso17.nimesnolimit"
+    android:versionCode="3"
+    android:versionName="1.2.0">
 
     <queries>
         <package android:name="com.aniverseid.animelovers" />
+        <package android:name="com.stream.newdrakorid" />
     </queries>
 
     <application
@@ -26,7 +29,7 @@
 
         <meta-data android:name="xposedmodule" android:value="true" />
         <meta-data android:name="xposeddescription"
-            android:value="Unlocks premium features, removes ads, and disables in-app limits (keeps original signature so Google login works)." />
+            android:value="Unlocks premium features, removes ads, and disables in-app limits for Anime Lovers and Drama ID (keeps the original signature so Google login works)." />
         <meta-data android:name="xposedminversion" android:value="93" />
         <meta-data android:name="xposedscope"
             android:resource="@array/xposedscope" />

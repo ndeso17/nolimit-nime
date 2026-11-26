@@ -1,0 +1,337 @@
+package com.ndeso17.nimesnolimit;
+
+import android.app.Activity;
+import android.content.Context;
+import android.view.View;
+
+import java.util.HashMap;
+import java.util.Map;
+
+import de.robv.android.xposed.XC_MethodHook;
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+
+/**
+ * Runtime support for the native "Drama ID" app (com.stream.newdrakorid).
+ *
+ * Drama ID has no client-side VIP/premium subscription: monetisation is ads
+ * (IronSource/LevelPlay + Unity Ads + Mintegral + Vungle) plus server-side
+ * points. The app does, however, ship an internal "ads free" mode:
+ *
+ *     ff.n0 = UserSession.isAdmin(ctx) && prefs.getBoolean("admin_ads_free", false)
+ *
+ * Once n0 is true the ad manager (defpackage.ff) skips banner, native,
+ * interstitial and rewarded paths and never initialises LevelPlay. We force
+ * that switch (both through the app's own isAdmin/admin_ads_free inputs and by
+ * setting the field after ff.L()), so the app itself treats the device as a
+ * no-ads/admin build.
+ *
+ * The same app also blocks rooted / hooked / sideloaded / integrity-failing
+ * devices from Security.getTamperCode() and IntegrityGuard. Those checks are
+ * neutralised here so the untouched, originally signed APK keeps working.
+ */
+public final class DramaIdHook {
+
+    private static final String TAG = "NimeNoLimit";
+    private static final String PKG = "com.stream.newdrakorid";
+
+    /** EncryptedPrefs boolean keys forced at read time. */
+    private static final Map<String, Boolean> BOOL_OVERRIDES = new HashMap<>();
+    /** EncryptedPrefs int keys forced at read time. */
+    private static final Map<String, Integer> INT_OVERRIDES = new HashMap<>();
+    /** EncryptedPrefs String keys forced at read time. */
+    private static final Map<String, String> STRING_OVERRIDES = new HashMap<>();
+
+    static {
+        // --- account: report the highest client role ----------------------
+        // UserSession.isAdmin() = isLoggedIn() && "admin".equals(role), so
+        // this only takes effect for signed-in users and never fakes a
+        // session when the app is logged out.
+        STRING_OVERRIDES.put("account_role", "admin");
+
+        // --- ad monetisation: switch every placement off -------------------
+        BOOL_OVERRIDES.put("admin_ads_free", Boolean.TRUE);
+        BOOL_OVERRIDES.put("ads_banner_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("ads_banner_player_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("ads_banner_chat_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("ads_interstitial_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("ads_native_enable", Boolean.FALSE);
+        // --- anti-tamper / distribution gates ------------------------------
+        BOOL_OVERRIDES.put("root_check_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("installFromStore_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("integrity_enable", Boolean.FALSE);
+        BOOL_OVERRIDES.put("force_update", Boolean.FALSE);
+        // --- let the downloads menu stay available -------------------------
+        BOOL_OVERRIDES.put("allow_download", Boolean.TRUE);
+
+        // --- clear operator block banners pushed into local prefs ----------
+        STRING_OVERRIDES.put("offline_block_title", "");
+        STRING_OVERRIDES.put("offline_block_reason", "");
+
+        // --- ad pacing / ad-break / limits ---------------------------------
+        INT_OVERRIDES.put("ads_every_play", 0);
+        INT_OVERRIDES.put("ads_every_nextprev", 0);
+        INT_OVERRIDES.put("ads_every_category_tap", 0);
+        INT_OVERRIDES.put("ads_download_every", 0);
+        INT_OVERRIDES.put("ads_daily_cap", 0);
+        INT_OVERRIDES.put("ads_new_user_free_minutes", 0);
+        INT_OVERRIDES.put("ads_interstitial_cooldown", 0);
+        INT_OVERRIDES.put("ads_interstitial_interval", 1);
+        INT_OVERRIDES.put("ads_native_interval", 9999);
+        INT_OVERRIDES.put("ad_break_minutes", 0);
+        INT_OVERRIDES.put("ad_break_after", 0);
+        INT_OVERRIDES.put("ad_break_offers_per_day", 0);
+        INT_OVERRIDES.put("ad_break_offer_gap_minutes", 0);
+        // DownloadLimiter.canDownload(): max <= 0 means unlimited.
+        INT_OVERRIDES.put("max_download", 0);
+    }
+
+    public void install(ClassLoader cl) {
+        log("installing Drama ID hooks for " + PKG);
+        hookPrefs(cl);
+        hookAdminAndAds(cl);
+        hookSecurity(cl);
+        hookTamperRuntime(cl);
+        hookIntegrity(cl);
+    }
+
+    // ------------------------------------------------------------------
+    // SharedPreferences (EncryptedPrefs) overrides
+    // ------------------------------------------------------------------
+
+    private void hookPrefs(ClassLoader cl) {
+        try {
+            Class<?> prefs = XposedHelpers.findClass(
+                    "com.stream.newdrakorid.security.EncryptedPrefs", cl);
+
+            XposedHelpers.findAndHookMethod(prefs, "getBoolean", String.class, boolean.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Boolean forced = boolFor(key(param));
+                            if (forced != null) param.setResult(forced);
+                        }
+                    });
+
+            XposedHelpers.findAndHookMethod(prefs, "getInt", String.class, int.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            Integer forced = intFor(key(param));
+                            if (forced != null) param.setResult(forced);
+                        }
+                    });
+
+            XposedHelpers.findAndHookMethod(prefs, "getString", String.class, String.class,
+                    new XC_MethodHook() {
+                        @Override
+                        protected void afterHookedMethod(MethodHookParam param) {
+                            String forced = stringFor(key(param));
+                            if (forced != null) param.setResult(forced);
+                        }
+                    });
+
+            log("hooked EncryptedPrefs getBoolean/getInt/getString");
+        } catch (Throwable t) {
+            log("EncryptedPrefs hook failed: " + t);
+        }
+    }
+
+    private static String key(XC_MethodHook.MethodHookParam param) {
+        return (param.args.length > 0 && param.args[0] instanceof String)
+                ? (String) param.args[0] : null;
+    }
+
+    private static Boolean boolFor(String key) {
+        return key == null ? null : BOOL_OVERRIDES.get(key);
+    }
+
+    private static Integer intFor(String key) {
+        return key == null ? null : INT_OVERRIDES.get(key);
+    }
+
+    private static String stringFor(String key) {
+        return key == null ? null : STRING_OVERRIDES.get(key);
+    }
+
+    // ------------------------------------------------------------------
+    // Admin role + ad manager (defpackage.ff)
+    // ------------------------------------------------------------------
+
+    private void hookAdminAndAds(ClassLoader cl) {
+        // UserSession.isAdmin() = isLoggedIn() && "admin".equals(account_role)
+        // and both inputs are EncryptedPrefs reads, which hookPrefs() already
+        // overrides. That keeps admin UI limited to signed-in sessions while
+        // still making ff.L() compute n0 = true.
+
+        Class<?> ff = XposedHelpers.findClassIfExists("defpackage.ff", cl);
+        if (ff == null) {
+            log("defpackage.ff not found; relying on account_role/admin_ads_free");
+            return;
+        }
+
+        // Direct, app-native kill switch. Runs after ff.L(Context) so n0 is
+        // already true before ff.r() decides whether to init LevelPlay.
+        try {
+            XposedHelpers.findAndHookMethod(ff, "L", Context.class, new XC_MethodHook() {
+                @Override
+                protected void afterHookedMethod(MethodHookParam param) {
+                    try {
+                        XposedHelpers.setStaticBooleanField(ff, "n0", true);
+                    } catch (Throwable t) {
+                        log("set ff.n0 failed: " + t);
+                    }
+                }
+            });
+            log("hooked ff.L -> n0 = true");
+        } catch (Throwable t) {
+            log("ff.L hook failed: " + t);
+        }
+
+        // Belt and suspenders for every ad entry point.
+        hookVoid(ff, "h", Activity.class);             // banner view / load
+        hookVoid(ff, "G", Activity.class);             // native preload
+        hookVoid(ff, "e", int.class, View.class);      // native bind
+        hookFalse(ff, "z");                            // master ads switch
+        hookFalse(ff, "f");                            // rewarded ready
+        hookFalse(ff, "A");                            // interstitial ready
+        hookFalse(ff, "B");                            // download interstitial ready
+        hookFalse(ff, "E", Activity.class, String.class); // rewarded allowed
+        hookFalse(ff, "T", "androidx.appcompat.app.AppCompatActivity");
+        hookFalse(ff, "U", Activity.class);            // interstitial show
+        log("hooked ad entry points on defpackage.ff");
+    }
+
+    // ------------------------------------------------------------------
+    // Security (root / hook / debug / sideload / version)
+    // ------------------------------------------------------------------
+
+    private void hookSecurity(ClassLoader cl) {
+        Class<?> sec = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.Security", cl);
+        if (sec == null) {
+            log("Security class not found");
+            return;
+        }
+        hookResult(sec, "blockIfTampered", Boolean.FALSE, Activity.class);
+        hookResult(sec, "getTamperCode", null, Context.class);
+        hookResult(sec, "getTamperReason", null, Context.class);
+        hookResult(sec, "isDeviceRooted", Boolean.FALSE, Context.class);
+        hookResult(sec, "isHooked", Boolean.FALSE, Context.class);
+        hookResult(sec, "isBeingDebugged", Boolean.FALSE, Context.class);
+        hookResult(sec, "isVersionPatched", Boolean.FALSE, Context.class);
+        hookResult(sec, "isSignerAllowed", Boolean.TRUE, Context.class);
+        hookResult(sec, "verifyInstallerId", Boolean.TRUE, Context.class);
+        log("neutralised Security tamper checks");
+    }
+
+    // ------------------------------------------------------------------
+    // Background tamper scanners
+    // ------------------------------------------------------------------
+
+    private void hookTamperRuntime(ClassLoader cl) {
+        Class<?> tamper = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.TamperState", cl);
+        if (tamper != null) {
+            hookResult(tamper, "isCompromised", Boolean.FALSE);
+            hookVoid(tamper, "mark", Context.class, String.class);
+            hookVoid(tamper, "recheck", Context.class);
+            hookVoid(tamper, "reportProxyTool", Context.class, String.class);
+            log("neutralised TamperState");
+        }
+
+        Class<?> nativeGuard = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.NativeGuard", cl);
+        if (nativeGuard != null) {
+            hookResult(nativeGuard, "scan", null);
+            hookResult(nativeGuard, "weakScan", null);
+            // videoAuth() is left untouched: it signs the stream URL for the
+            // player, so replacing its result would break playback.
+            log("neutralised NativeGuard scan/weakScan");
+        }
+
+        Class<?> frida = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.FridaDetector", cl);
+        if (frida != null) {
+            try {
+                Class<?> resultCls = XposedHelpers.findClass(
+                        "com.stream.newdrakorid.security.FridaDetector$Result", cl);
+                final Object clean = XposedHelpers.newInstance(resultCls,
+                        new Object[]{Boolean.FALSE, null});
+                XposedHelpers.findAndHookMethod(frida, "scan", Context.class,
+                        new XC_MethodHook() {
+                            @Override
+                            protected void beforeHookedMethod(MethodHookParam param) {
+                                param.setResult(clean);
+                            }
+                        });
+                hookResult(frida, "isInstrumented", Boolean.FALSE, Context.class);
+                log("neutralised FridaDetector.scan/isInstrumented");
+            } catch (Throwable t) {
+                log("FridaDetector hook failed: " + t);
+            }
+        }
+
+        Class<?> proxy = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.ProxyTools", cl);
+        if (proxy != null) {
+            hookResult(proxy, "scanTrustedCas", null);
+            log("neutralised ProxyTools.scanTrustedCas");
+        }
+    }
+
+    // ------------------------------------------------------------------
+    // Play Integrity guard
+    // ------------------------------------------------------------------
+
+    private void hookIntegrity(ClassLoader cl) {
+        Class<?> guard = XposedHelpers.findClassIfExists(
+                "com.stream.newdrakorid.security.IntegrityGuard", cl);
+        if (guard == null) {
+            log("IntegrityGuard not found");
+            return;
+        }
+        hookVoid(guard, "ensure", Context.class);
+        hookVoid(guard, "reportStatusIfDue", Context.class);
+        hookVoid(guard, "reportStatus", boolean.class);
+        hookVoid(guard, "failed", String.class, Throwable.class, int.class);
+        hookVoid(guard, "onRejected", String.class);
+        hookVoid(guard, "onTicketMissing");
+        hookVoid(guard, "setFrontActivity", Activity.class);
+        hookResult(guard, "refusedToken", Boolean.FALSE, "retrofit2.Response");
+        log("neutralised IntegrityGuard");
+    }
+
+    // ------------------------------------------------------------------
+    // Small hook helpers
+    // ------------------------------------------------------------------
+
+    /** Replace a method's result before it runs. Pass null for void methods. */
+    private void hookResult(Class<?> cls, String method, final Object forced, Object... paramTypes) {
+        try {
+            Object[] args = new Object[paramTypes.length + 1];
+            System.arraycopy(paramTypes, 0, args, 0, paramTypes.length);
+            args[paramTypes.length] = new XC_MethodHook() {
+                @Override
+                protected void beforeHookedMethod(MethodHookParam param) {
+                    param.setResult(forced);
+                }
+            };
+            XposedHelpers.findAndHookMethod(cls, method, args);
+        } catch (Throwable t) {
+            log("hook " + cls.getName() + "#" + method + " failed: " + t);
+        }
+    }
+
+    private void hookVoid(Class<?> cls, String method, Object... paramTypes) {
+        hookResult(cls, method, null, paramTypes);
+    }
+
+    private void hookFalse(Class<?> cls, String method, Object... paramTypes) {
+        hookResult(cls, method, Boolean.FALSE, paramTypes);
+    }
+
+    private static void log(String msg) {
+        XposedBridge.log(TAG + ": " + msg);
+    }
+}

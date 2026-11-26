@@ -34,6 +34,7 @@ import de.robv.android.xposed.callbacks.XC_LoadPackage;
 public class MainHook implements IXposedHookLoadPackage {
 
     private static final String TARGET_PACKAGE = "com.aniverseid.animelovers";
+    private static final String DRAMA_PACKAGE = "com.stream.newdrakorid";
     private static final String GMS_PACKAGE = "com.google.android.gms";
     private static final String K_VIP_LEVEL = "flutter.vipLevel";
     private static final String K_VIP_EXP = "flutter.vipExp";
@@ -51,6 +52,10 @@ public class MainHook implements IXposedHookLoadPackage {
         if (GMS_PACKAGE.equals(pkg)) {
             log("loading signature spoof into " + pkg);
             new SignatureSpoof().install(lpparam.classLoader);
+            return;
+        }
+        if (DRAMA_PACKAGE.equals(pkg)) {
+            new DramaIdHook().install(lpparam.classLoader);
             return;
         }
         if (!TARGET_PACKAGE.equals(pkg)) {

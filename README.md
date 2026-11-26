@@ -20,6 +20,28 @@ Modul ini meng-hook komponen framework di dalam proses aplikasi target:
 | Channel plugin iklan (AdMob) | Mematikan seluruh iklan AdMob |
 | `UnityAds.show` / `UnityAdsImplementation.show` | Mematikan seluruh iklan Unity Ads |
 
+### Drama ID (`com.stream.newdrakorid`)
+
+Drama ID adalah aplikasi native (Kotlin), bukan Flutter, dan **tidak punya
+paket VIP/premium terpisah**: monetisasinya iklan (IronSource/LevelPlay +
+Unity Ads + Mintegral + Vungle) dan poin yang divalidasi server. Modul ini
+mengaktifkan mode *ads-free* bawaan aplikasi dan melewati blok anti-tamper:
+
+| Hook | Efek |
+|---|---|
+| `EncryptedPrefs#getBoolean/getInt/getString` | Memaksa `admin_ads_free=true`, `account_role="admin"` (hanya berlaku saat sudah login), semua `ads_*_enable=false`, `root_check_enable`/`integrity_enable`/`installFromStore_enable=false`, `max_download=0` (tanpa batas), dan menghapus banner blokir `offline_block_*` |
+| `defpackage.ff#L` + `h`/`G`/`e`/`z`/`f`/`A`/`B`/`E`/`U` | Mengaktifkan `ff.n0` (kill-switch iklan bawaan app) → banner, native, interstitial, rewarded, dan init LevelPlay dilewati |
+| `Security#getTamperCode`/`blockIfTampered`/`isDeviceRooted`/`isHooked`/`verifyInstallerId` | Melewati blok root, hook/Xposed, debug, sideload, dan versi termodifikasi |
+| `TamperState`, `NativeGuard`, `FridaDetector`, `ProxyTools` | Menetralkan scanner runtime (tetap menjaga `videoAuth` agar playback jalan) |
+| `IntegrityGuard` | Mematikan Play Integrity gate |
+
+> Drama ID tidak menyediakan "VIP" di sisi klien. Status admin/poin yang
+> diberikan server tetap tidak bisa dipalsukan dari sisi aplikasi.
+>
+> Diuji pada Drama ID **2026.11.2** (`com.stream.newdrakorid`, versionCode 12).
+> Versi lama (2026.10.1) memakai struktur kelas/obfuscation berbeda, sehingga
+> sebagian hook bisa tidak terpasang; gunakan versi terbaru untuk hasil penuh.
+
 Karena APK tidak disentuh, signature aplikasi tetap asli sehingga
 login Google (Google Sign-In) tetap berfungsi.
 
@@ -86,13 +108,13 @@ Butuh: JDK, Android SDK build-tools, `aapt2`, `d8`, `zipalign`, `apksigner`.
 
 ```bash
 cd work/lsposed-module
-SDK=~/Expo
+SDK=$HOME/android-sdk
 D=$SDK/build-tools/36.0.0
 
 # compile
 rm -rf build && mkdir -p build/classes
 javac -source 8 -target 8 -d build/classes \
-  -cp $SDK/platforms/android-34/android.jar \
+  -cp $SDK/platforms/android-36/android.jar \
   $(find stub src -name '*.java')
 
 # dex
@@ -102,17 +124,26 @@ $D/d8 --min-api 24 --output build/dex/ $(find build/module_classes -name '*.clas
 
 # resources
 $D/aapt2 compile --dir res -o build/res.zip
-$D/aapt2 link -o build/resources.apk -I $SDK/platforms/android-34/android.jar \
-  --manifest AndroidManifest.xml build/res.zip --min-sdk-version 24 --target-sdk-version 34
+$D/aapt2 link -o build/resources.apk -I $SDK/platforms/android-36/android.jar \
+  --manifest AndroidManifest.xml build/res.zip --min-sdk-version 24 --target-sdk-version 36
 
 # assemble (resources.arsc harus STORED + aligned)
 rm -rf build/apk && mkdir -p build/apk/assets
 cd build/apk && unzip -q ../resources.apk
 cp ../dex/classes.dex classes.dex
 cp ../../assets/xposed_init assets/xposed_init
-rm -f ../NimeNoLimit_unsigned.apk
-zip -q -X -r ../NimeNoLimit_unsigned.apk . -0 "resources.arsc"
-cd ..
+cd .. && python3 - <<'EOF'
+import os, zipfile
+root = 'apk'; out = 'NimeNoLimit_unsigned.apk'
+if os.path.exists(out): os.remove(out)
+files = [(os.path.join(b, n), os.path.relpath(os.path.join(b, n), root))
+         for b, _, ns in os.walk(root) for n in ns]
+files.sort(key=lambda x: x[1])
+with zipfile.ZipFile(out, 'w') as z:
+    for p, a in files:
+        z.write(p, a, zipfile.ZIP_STORED if a == 'resources.arsc'
+                               else zipfile.ZIP_DEFLATED)
+EOF
 
 # sign
 $D/zipalign -f 4 NimeNoLimit_unsigned.apk NimeNoLimit_aligned.apk
@@ -130,7 +161,8 @@ work/lsposed-module/
 ├── assets/xposed_init           # entry point modul
 ├── res/values/arrays.xml        # daftar scope
 ├── src/com/ndeso17/nimesnolimit/
-│   ├── MainHook.java            # hook prefs + izin + notifikasi
+│   ├── MainHook.java            # dispatch per package
+│   ├── DramaIdHook.java         # Drama ID (native) ads-free + anti-tamper
 │   ├── AdBlocker.java           # blokir iklan
 │   └── SettingsActivity.java    # activity info
 ├── stub/de/robv/android/xposed/ # API stub (compile-only)
